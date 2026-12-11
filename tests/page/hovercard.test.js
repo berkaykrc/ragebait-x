@@ -4,6 +4,7 @@ import { JSDOM } from "jsdom";
 
 import {
   createHovercardObserver,
+  extractHandleFromAlt,
   extractScreenName,
   PAGE_SCORE_RESPONSE_TYPE,
   SELECTORS,
@@ -103,12 +104,15 @@ test("hovercard: extractScreenName preserves case (normalisation is the gate's j
 
 // --- SELECTORS ----------------------------------------------------------------
 
-test("hovercard: SELECTORS holds exactly the four documented keys", () => {
+test("hovercard: SELECTORS holds exactly the documented keys", () => {
   assert.deepEqual(Object.keys(SELECTORS).sort(), [
     "avatarContainer",
+    "avatarImage",
     "followingLink",
     "hoverCard",
     "layers",
+    "portal",
+    "portalCard",
   ]);
   for (const value of Object.values(SELECTORS)) {
     assert.equal(typeof value, "string");
@@ -419,4 +423,272 @@ test("hovercard: bootPage works without the config tag (render needs no token)",
 
   assert.match(doc.querySelector(".ragebait-line").textContent, /analyzing/);
   assert.equal(warns.length, 0);
+});
+
+// --- new X app: Base UI portal card -------------------------------------------
+//
+// Fixture shaped like the live rebuilt app (user outerHTML, 2026-12-11),
+// stripped of utility classes: only semantic attributes survive -- exactly
+// what the new-path selectors may rely on.
+
+function portalCardHtml({
+  handle = "jack",
+  following = true,
+  nameBlock = true,
+} = {}) {
+  const followers = following
+    ? `<a href="/${handle}/following"><div><span>3</span> <span>Following</span></div></a>`
+    : "";
+  const name = nameBlock
+    ? `<div>
+        <span><a href="/${handle}"><div dir="auto">Jack</div></a></span>
+        <span><a tabindex="-1" href="/${handle}"><span dir="ltr">@${handle}</span></a></span>
+      </div>`
+    : "";
+  return `<div data-base-ui-portal="">
+    <div data-open="" data-side="right" data-align="center" tabindex="-1">
+      <div>
+        <div><img alt="Jack profile banner" src="https://pbs.twimg.com/banner.jpg"></div>
+        <div>
+          <div>
+            <div>
+              <a href="/${handle}"><div><img alt="@${handle}" src="https://pbs.twimg.com/avatar.jpg"></div></a>
+              <div><button aria-label="Follow @${handle}">Follow</button></div>
+            </div>
+            ${name}
+          </div>
+          <div dir="auto">bio text</div>
+          <div>
+            <div>${followers}</div>
+            <div></div>
+          </div>
+          <button>Profile Summary</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function sendSpies() {
+  const requests = [];
+  const cancels = [];
+  return {
+    requests,
+    cancels,
+    messaging: {
+      sendScoreRequest: (h) => requests.push(h),
+      sendRefresh: () => {},
+      sendCancel: (h) => cancels.push(h),
+    },
+  };
+}
+
+const followingStub = (card, done) =>
+  done(card.querySelector(SELECTORS.followingLink));
+
+test("hovercard: extractHandleFromAlt reads only a clean @handle alt", () => {
+  assert.equal(extractHandleFromAlt("@jack"), "jack");
+  assert.equal(extractHandleFromAlt("@Jack_1"), "Jack_1");
+  assert.equal(extractHandleFromAlt("jack"), null);
+  assert.equal(extractHandleFromAlt("@bad handle"), null);
+  assert.equal(extractHandleFromAlt("@toolonghandle12345"), null);
+  assert.equal(extractHandleFromAlt(""), null);
+  assert.equal(extractHandleFromAlt(null), null);
+  assert.equal(extractHandleFromAlt(undefined), null);
+});
+
+test("hovercard: a portal card renders the line after the name/handle block", async () => {
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const { warns, warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    waitForCard: followingStub,
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML("beforeend", portalCardHtml());
+  await flush();
+
+  const handleLink = [...doc.querySelectorAll("a")].find((a) =>
+    a.textContent.trim() === "@jack"
+  );
+  assert.ok(handleLink, "fixture handle link missing");
+  const nameBlock = handleLink.parentElement.parentElement;
+  const line = nameBlock.nextElementSibling;
+  assert.ok(line, "no line after the name/handle block");
+  assert.match(line.className, /ragebait-line/);
+  assert.match(line.textContent, /analyzing/);
+  assert.equal(line.getAttribute("data-ragebait-handle"), "jack");
+  // The line sits inside the name column, and the bio follows it in
+  // document order (the bio is the column's sibling in the real card).
+  assert.ok(nameBlock.parentElement.contains(line));
+  const bio = [...doc.querySelectorAll("div")].find((el) =>
+    el.textContent.trim() === "bio text"
+  );
+  assert.ok(
+    line.compareDocumentPosition(bio) &
+      doc.defaultView.Node.DOCUMENT_POSITION_FOLLOWING,
+    "bio must follow the line",
+  );
+  assert.deepEqual(spies.requests, ["jack"]);
+  assert.equal(warns.length, 0);
+
+  observer.dispose();
+});
+
+test("hovercard: a portal card renders with the default avatar wait", async () => {
+  const doc = new JSDOM(
+    `<!doctype html><html><body><div id="layers"></div></body></html>`,
+    { url: ORIGIN, pretendToBeVisual: true },
+  ).window.document;
+  const { warns, warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML("beforeend", portalCardHtml());
+  await flush();
+  await flush();
+
+  assert.match(doc.querySelector(".ragebait-line").textContent, /analyzing/);
+  assert.deepEqual(spies.requests, ["jack"]);
+  assert.equal(warns.length, 0);
+
+  observer.dispose();
+});
+
+test("hovercard: a portal card without /following takes the handle from the avatar alt", async () => {
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const { warns, warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    waitForCard: (_card, done) => done(null),
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML(
+    "beforeend",
+    portalCardHtml({ following: false }),
+  );
+  await flush();
+
+  assert.match(doc.querySelector(".ragebait-line").textContent, /analyzing/);
+  assert.deepEqual(spies.requests, ["jack"]);
+  assert.equal(warns.length, 0);
+
+  observer.dispose();
+});
+
+test("hovercard: a portal card with no name/handle block still renders inside the card", async () => {
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const { warns, warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    waitForCard: followingStub,
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML(
+    "beforeend",
+    portalCardHtml({ nameBlock: false }),
+  );
+  await flush();
+
+  const card = doc.querySelector("[data-side]");
+  const line = doc.querySelector(".ragebait-line");
+  assert.ok(line, "expected a rendered line");
+  assert.ok(card.contains(line), "line must be inside the card");
+  assert.deepEqual(spies.requests, ["jack"]);
+  assert.equal(warns.length, 0);
+
+  observer.dispose();
+});
+
+test("hovercard: a non-profile portal popover renders nothing and warns nothing", async () => {
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const { warns, warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    waitForCard: followingStub,
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML(
+    "beforeend",
+    `<div data-base-ui-portal=""><div data-side="bottom"><button>Menu</button></div></div>`,
+  );
+  await flush();
+
+  assert.equal(doc.querySelectorAll(".ragebait-line").length, 0);
+  assert.deepEqual(spies.requests, []);
+  assert.equal(warns.length, 0);
+
+  observer.dispose();
+});
+
+test("hovercard: removing the portal cancels its score request exactly once", async () => {
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const { warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    waitForCard: followingStub,
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML("beforeend", portalCardHtml());
+  await flush();
+  assert.deepEqual(spies.requests, ["jack"]);
+
+  doc.querySelector("[data-base-ui-portal]").remove();
+  await flush();
+
+  assert.deepEqual(spies.cancels, ["jack"]);
+
+  observer.dispose();
+});
+
+test("hovercard: re-adding the same portal card does not render twice", async () => {
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const { warns, warn } = warnCollector();
+  const spies = sendSpies();
+
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn },
+    waitForCard: followingStub,
+    messaging: spies.messaging,
+  });
+
+  doc.body.insertAdjacentHTML("beforeend", portalCardHtml());
+  await flush();
+
+  const portal = doc.querySelector("[data-base-ui-portal]");
+  portal.remove();
+  doc.body.appendChild(portal);
+  await flush();
+
+  assert.equal(doc.querySelectorAll(".ragebait-line").length, 1);
+  assert.deepEqual(spies.requests, ["jack"]);
+  assert.equal(warns.length, 0);
+
+  observer.dispose();
 });

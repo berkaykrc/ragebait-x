@@ -1,10 +1,20 @@
 // Hovercard hook (page world).
 //
-// CP4T-verified pattern (plan Appendix A.4): watch #layers for the card, wait
-// for the avatar container (the card's hydration signal), read the username
-// from the following link's pathname, and insert the line at the 3rd parent
-// of that anchor. A selector miss renders nothing and warns once -- the page
-// must never break because our selectors rotted.
+// Two X apps run side by side during the rebuild rollout, so this hook is a
+// dual adapter:
+//
+// - Classic app: watch #layers for `[data-testid="HoverCard"]`, wait for the
+//   avatar container (the card's hydration signal), read the username from
+//   the following link's pathname, and insert the line at the 3rd parent of
+//   that anchor (the CP4T-verified pattern, plan Appendix A.4).
+// - New app (no data-testid hooks left): the card is a Base UI portal card,
+//   `[data-side]` inside `[data-base-ui-portal]`. Hydration is the avatar
+//   image (`img[alt^="@"]`); the handle comes from the still-present
+//   `/following` link, else the avatar alt, else the `@handle` link text;
+//   the line goes right after the name/handle block (see insertLine).
+//
+// A selector miss renders nothing and warns once -- the page must never
+// break because our selectors rotted.
 //
 // Live flow (Task 7): opening a card renders "analyzing…" and sends a score
 // request for its handle; the line is clickable (refresh: back to loading +
@@ -30,6 +40,11 @@ export const SELECTORS = {
   hoverCard: '[data-testid="HoverCard"]',
   avatarContainer: 'div[data-testid^="UserAvatar-Container"]',
   followingLink: '[href$="/following"]',
+  // New-app (Base UI portal) card. `[data-side]` alone also matches menus
+  // and tooltips, so a portal card must still pass isProfilePortalCard.
+  portal: "[data-base-ui-portal]",
+  portalCard: "[data-base-ui-portal] [data-side]",
+  avatarImage: 'img[alt^="@"]',
 };
 
 /** How long the avatar poll waits before giving up on a card. */
@@ -51,6 +66,94 @@ export function extractScreenName(followingPathname) {
   return match ? match[1] : null;
 }
 
+/** Strip the handle out of an avatar `alt` (`"@jack"`), or null. */
+export function extractHandleFromAlt(alt) {
+  if (typeof alt !== "string") return null;
+  const match = alt.match(/^@([A-Za-z0-9_]{1,15})$/);
+  return match ? match[1] : null;
+}
+
+const HANDLE_TEXT_RE = /^@([A-Za-z0-9_]{1,15})$/;
+
+/** The `@handle` link inside a card (text is exactly the handle), or null. */
+function findHandleLink(card) {
+  for (const anchor of card.querySelectorAll?.("a[href]") || []) {
+    if (HANDLE_TEXT_RE.test((anchor.textContent || "").trim())) return anchor;
+  }
+  return null;
+}
+
+/**
+ * Handle from the card itself, for when there is no `/following` link:
+ * the avatar image's `alt` first, then the `@handle` link text.
+ */
+function handleFromCard(card) {
+  for (const img of card.querySelectorAll?.(SELECTORS.avatarImage) || []) {
+    const handle = extractHandleFromAlt(img.getAttribute?.("alt"));
+    if (handle) return handle;
+  }
+  const link = findHandleLink(card);
+  return link ? extractHandleFromAlt((link.textContent || "").trim()) : null;
+}
+
+/**
+ * A portal `[data-side]` element is a profile card only if it carries the
+ * account's avatar image AND a link back to the account (`/following` or
+ * the `@handle` link). Menus/tooltips in the same portal never qualify.
+ */
+function isProfilePortalCard(card) {
+  let hasAvatar = false;
+  for (const img of card.querySelectorAll?.(SELECTORS.avatarImage) || []) {
+    if (extractHandleFromAlt(img.getAttribute?.("alt"))) {
+      hasAvatar = true;
+      break;
+    }
+  }
+  if (!hasAvatar) return false;
+  return Boolean(
+    card.querySelector?.(SELECTORS.followingLink) || findHandleLink(card),
+  );
+}
+
+/**
+ * The name/handle block of a portal card: the smallest ancestor of the
+ * `@handle` link that also contains the display-name link (`a[/handle]`
+ * whose text is a name, not the handle and not the empty avatar link).
+ * Structural only -- no class names, so a utility-CSS restyle cannot
+ * move the insertion point. Null when the card has no such block.
+ */
+function findNameHandleBlock(card) {
+  const handleLink = findHandleLink(card);
+  const handle = handleLink
+    ? extractHandleFromAlt((handleLink.textContent || "").trim())
+    : null;
+  if (!handleLink || !handle) return null;
+  const profilePath = `/${handle}`;
+  const hasNameLink = (el) => {
+    for (const anchor of el.querySelectorAll?.("a[href]") || []) {
+      if (anchor === handleLink) continue;
+      let path = anchor.getAttribute("href");
+      try {
+        path = new URL(anchor.href).pathname;
+      } catch {
+        // Keep the raw href; the comparison below still applies.
+      }
+      if (path !== profilePath) continue;
+      const text = (anchor.textContent || "").trim();
+      if (text && !text.startsWith("@")) return true;
+    }
+    return false;
+  };
+  for (
+    let el = handleLink.parentElement;
+    el && el !== card;
+    el = el.parentElement
+  ) {
+    if (hasNameLink(el)) return el;
+  }
+  return null;
+}
+
 /**
  * Default avatar wait: rAF poll for the card's hydration, bounded by
  * AVATAR_TIMEOUT_MS. `done(anchorOrNull)` fires once; `onTimeout` is a
@@ -59,7 +162,12 @@ export function extractScreenName(followingPathname) {
 function defaultWaitForCard(card, done, onTimeout) {
   const started = performance.now();
   const step = () => {
-    if (card.querySelector(SELECTORS.avatarContainer)) {
+    // Hydration signal, per app: the classic avatar container, or the new
+    // app's avatar image (its alt carries the handle).
+    if (
+      card.querySelector(SELECTORS.avatarContainer) ||
+      card.querySelector(SELECTORS.avatarImage)
+    ) {
       done(card.querySelector(SELECTORS.followingLink));
       return;
     }
@@ -131,15 +239,81 @@ export function createHovercardObserver({
     return inner;
   }
 
+  // Portal watcher (body scope) for the new app's cards, which mount in a
+  // Base UI portal outside #layers. Installed once a body exists; retried
+  // from the #layers root watcher and the fallback poll while the classic
+  // root is still missing. On install it scans for a card that is already
+  // open, so a hover that beat the watcher is not lost.
+  let portalWatcher = null;
+  function watchPortal() {
+    if (portalWatcher || !ObserverCtor || !doc.body) return false;
+    portalWatcher = new ObserverCtor(handlePortalRecords);
+    portalWatcher.observe(doc.body, { childList: true, subtree: true });
+    for (const el of doc.querySelectorAll?.(SELECTORS.portalCard) || []) {
+      if (isProfilePortalCard(el)) openCard(el);
+    }
+    return true;
+  }
+
+  /** Is this element a card we render into (classic, or a profile portal)? */
+  function isCardElement(el) {
+    if (typeof el?.matches !== "function") return false;
+    if (el.matches(SELECTORS.hoverCard)) return true;
+    return el.matches(SELECTORS.portalCard) && isProfilePortalCard(el);
+  }
+
+  /** Every card at or under a node, classic and portal, de-duplicated. */
+  function cardsIn(node) {
+    const found = [];
+    const consider = (el) => {
+      if (el && !found.includes(el)) found.push(el);
+    };
+    if (isCardElement(node)) consider(node);
+    if (typeof node.querySelectorAll === "function") {
+      for (const el of node.querySelectorAll(SELECTORS.hoverCard)) {
+        consider(el);
+      }
+      for (const el of node.querySelectorAll(SELECTORS.portalCard)) {
+        if (isProfilePortalCard(el)) consider(el);
+      }
+    }
+    return found;
+  }
+
   /** Process one observer batch: cards opening, and cards leaving the DOM. */
   function handleRecords(records) {
     for (const record of records) {
       for (const node of record.addedNodes) {
         if (node.nodeType !== 1) continue; // elements only
-        const card = node.matches?.(SELECTORS.hoverCard)
-          ? node
-          : node.querySelector?.(SELECTORS.hoverCard);
-        if (card) openCard(card);
+        for (const card of cardsIn(node)) openCard(card);
+      }
+      for (const node of record.removedNodes) {
+        if (node.nodeType !== 1) continue;
+        releaseRemoved(node);
+      }
+    }
+  }
+
+  /**
+   * Portal watcher batch (body scope). Gate before any subtree search: only
+   * records at or inside `[data-base-ui-portal]` can carry a new-app card,
+   * so busy timeline mutations cost one `closest` walk, not a querySelector
+   * over every post. Removals are ungated -- the cards map is tiny and a
+   * removed portal root must release its entry.
+   */
+  function handlePortalRecords(records) {
+    for (const record of records) {
+      const targetInPortal = record.target?.nodeType === 1 &&
+        (record.target.matches?.(SELECTORS.portal) ||
+          record.target.closest?.(SELECTORS.portal));
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        const inPortal = targetInPortal ||
+          node.matches?.(SELECTORS.portal) ||
+          node.matches?.(SELECTORS.portalCard) ||
+          node.closest?.(SELECTORS.portal);
+        if (!inPortal) continue;
+        for (const card of cardsIn(node)) openCard(card);
       }
       for (const node of record.removedNodes) {
         if (node.nodeType !== 1) continue;
@@ -226,6 +400,7 @@ export function createHovercardObserver({
       }
       // The observer found the root: the fallback poll has nothing left to do.
       if (mounted) stopPoll();
+      watchPortal();
       if (inner) {
         // The same batch may already carry the first cards (X's mount and a
         // hover can land in one synchronous JS turn). Those nodes were
@@ -246,6 +421,7 @@ export function createHovercardObserver({
     let pollAttempts = 0;
 
     const pollHandler = () => {
+      watchPortal();
       pollAttempts += 1;
       const checkedRoot = doc.querySelector(SELECTORS.layers);
       if (checkedRoot && !inner) {
@@ -263,6 +439,72 @@ export function createHovercardObserver({
     pollInterval = setInterval(pollHandler, 200);
   }
 
+  // Body may already exist (classic root present at boot): install now.
+  // Otherwise the root watcher / poll above install it when body appears.
+  watchPortal();
+
+  /**
+   * Put the line inside the card. Classic: after the 3rd parent of the
+   * following anchor (CP4T point), exactly as before. Portal: after the
+   * name/handle block (right under `@handle`, above the bio); fallbacks in
+   * order -- append to that block's parent, after the 3rd parent of the
+   * `/following` link (after Following/Followers, still padded), append to
+   * the card's inner wrapper. False means "render nothing here".
+   */
+  function insertLine(card, anchor, line) {
+    if (card.matches?.(SELECTORS.hoverCard)) {
+      const insertionPoint = anchor?.parentElement?.parentElement
+        ?.parentElement;
+      if (
+        !insertionPoint ||
+        typeof insertionPoint.insertAdjacentElement !== "function" ||
+        insertionPoint.nextElementSibling?.classList.contains(LINE_CLASS)
+      ) {
+        // Shallower DOM than the pattern expects, or already rendered here.
+        // Silent either way: nothing diagnosis-worthy, nothing broken.
+        return false;
+      }
+      insertionPoint.insertAdjacentElement("afterend", line);
+      return true;
+    }
+
+    if (card.querySelector?.(`.${LINE_CLASS}`)) return false;
+    const block = findNameHandleBlock(card);
+    if (
+      block?.parentElement &&
+      typeof block.insertAdjacentElement === "function"
+    ) {
+      block.insertAdjacentElement("afterend", line);
+      return true;
+    }
+    if (
+      block?.parentElement &&
+      typeof block.parentElement.appendChild === "function"
+    ) {
+      block.parentElement.appendChild(line);
+      return true;
+    }
+    const following = anchor ?? card.querySelector?.(SELECTORS.followingLink);
+    const thirdParent = following?.parentElement?.parentElement
+      ?.parentElement;
+    if (
+      thirdParent &&
+      card.contains(thirdParent) &&
+      typeof thirdParent.insertAdjacentElement === "function" &&
+      !thirdParent.nextElementSibling?.classList.contains(LINE_CLASS)
+    ) {
+      thirdParent.insertAdjacentElement("afterend", line);
+      return true;
+    }
+    const wrapper = card.firstElementChild;
+    const host = wrapper && typeof wrapper.appendChild === "function"
+      ? wrapper
+      : card;
+    if (typeof host?.appendChild !== "function") return false;
+    host.appendChild(line);
+    return true;
+  }
+
   function openCard(card) {
     if (seen.has(card)) return;
     seen.add(card);
@@ -270,34 +512,23 @@ export function createHovercardObserver({
     waitForCard(
       card,
       (anchor) => {
-        // One warning covers both misses: no following anchor at all, and an
-        // anchor that is not `/handle/following`. Reaching here means the card
-        // already has an avatar container, so it IS an account card and a
-        // missing link means our selectors rotted -- exactly the case that
-        // must be diagnosable from the console.
-        const handle = extractScreenName(anchor?.pathname);
+        // Handle order: the `/following` link first (both apps still carry
+        // it), then the portal card's own avatar alt / `@handle` text. One
+        // warning covers every miss: reaching here means the card already
+        // hydrated (avatar present), so it IS an account card and a missing
+        // handle means our selectors rotted -- exactly the case that must
+        // be diagnosable from the console.
+        const handle = extractScreenName(anchor?.pathname) ??
+          handleFromCard(card);
         if (!handle) {
           consoleLike.warn(
-            "ragebait: hovercard has no /{handle}/following link; skipping",
+            "ragebait: hovercard has no usable handle link; skipping",
           );
           return;
         }
 
-        // CP4T insertion point: the 3rd parent of the following anchor.
-        const insertionPoint = anchor.parentElement?.parentElement
-          ?.parentElement;
-        if (
-          !insertionPoint ||
-          typeof insertionPoint.insertAdjacentElement !== "function" ||
-          insertionPoint.nextElementSibling?.classList.contains(LINE_CLASS)
-        ) {
-          // Shallower DOM than the pattern expects, or already rendered here.
-          // Silent either way: nothing diagnosis-worthy, nothing broken.
-          return;
-        }
-
         const line = createLine(doc, handle);
-        insertionPoint.insertAdjacentElement("afterend", line);
+        if (!insertLine(card, anchor, line)) return;
         const entry = {
           handle,
           line,
@@ -326,6 +557,7 @@ export function createHovercardObserver({
     cards,
     dispose: () => {
       inner?.disconnect();
+      portalWatcher?.disconnect();
       rootWatcher?.disconnect();
       stopPoll();
       doc.removeEventListener("click", onDocumentClick);

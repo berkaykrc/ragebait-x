@@ -74,9 +74,12 @@ test("config: selectors is always present and contains all required keys", () =>
   const keys = Object.keys(config.selectors).sort();
   assert.deepEqual(keys, [
     "avatarContainer",
+    "avatarImage",
     "followingLink",
     "hoverCard",
     "layers",
+    "portal",
+    "portalCard",
   ]);
   for (const [key, val] of Object.entries(config.selectors)) {
     assert.equal(

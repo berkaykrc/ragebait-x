@@ -52,6 +52,10 @@ body.rb-options {
 /* ragebait pill & line layout */
 .ragebait-line {
   display: inline-flex;
+  /* In the new app's flex-column card the line is a flex item; keep the
+   * pill at text width instead of stretching full-width. No effect when
+   * the parent is not a flex container (classic card). */
+  align-self: flex-start;
   /* parts share one text baseline: the centered variant left the mono tag
    * floating against the rest of the line */
   align-items: baseline;

@@ -14,6 +14,9 @@ export const SELECTORS = {
   hoverCard: '[data-testid="HoverCard"]',
   avatarContainer: 'div[data-testid^="UserAvatar-Container"]',
   followingLink: '[href$="/following"]',
+  portal: "[data-base-ui-portal]",
+  portalCard: "[data-base-ui-portal] [data-side]",
+  avatarImage: 'img[alt^="@"]',
 };
 
 /**
