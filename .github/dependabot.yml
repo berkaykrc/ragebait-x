@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # npm — extension dev tools (esbuild, jsdom, web-ext).
+  # web-ext is ignored until upstream fixes the css-what audit chain
+  # (css-what -> css-select -> cheerio -> addons-linter -> web-ext).
+  # Remove the ignore block when an audit-clean web-ext release lands.
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: "web-ext"
+  # npm — worker dev tool (wrangler).
+  - package-ecosystem: "npm"
+    directory: "/worker"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+  # GitHub Actions — workflow action versions.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
