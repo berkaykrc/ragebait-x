@@ -252,6 +252,9 @@ export async function handleScoreRequest(handle, deps = {}) {
   dedupeMap.set(h, entry);
 
   const run = async () => {
+    // Diagnosability: the first log used to be after the fetch, so a hang
+    // in cache or fetch read as total silence. Mark entry and fetch start.
+    r.log("score", h, "start");
     try {
       // Cache hit (unless forced refresh).
       const forceRefresh =
@@ -274,6 +277,7 @@ export async function handleScoreRequest(handle, deps = {}) {
       }
 
       // Fetch replies.
+      r.log("score", h, "cache miss -> fetching FxTwitter");
       let fetchResult;
       try {
         fetchResult = await r.fetchReplies(h, {
@@ -932,6 +936,19 @@ export function wireBrowserRuntime(browserApi, deps = {}) {
 
   browserApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
     void (async () => {
+      // Diagnosability: receipt vs. deps-ready separates "request never
+      // arrived" from "requestDeps() hung before handling".
+      if (
+        message && typeof message === "object" &&
+        (message.type === "rb:score-request" ||
+          message.type === "rb:score-refresh" || message.type === "rb:config")
+      ) {
+        console.info(
+          "ragebait:bg: message received:",
+          message.type,
+          message.handle ?? "",
+        );
+      }
       try {
         let res;
         if (
@@ -941,6 +958,12 @@ export function wireBrowserRuntime(browserApi, deps = {}) {
             message.type === "rb:config")
         ) {
           const extra = await requestDeps();
+          console.info(
+            "ragebait:bg: deps ready for:",
+            message.type,
+            "| mode:",
+            extra?.settings?.mode ?? "(none)",
+          );
           res = await bg.handleMessage(message, sender, extra);
         } else {
           res = await bg.handleMessage(message, sender);

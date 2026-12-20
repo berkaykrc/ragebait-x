@@ -19,7 +19,9 @@
 // Live flow (Task 7): opening a card renders "analyzing…" and sends a score
 // request for its handle; the line is clickable (refresh: back to loading +
 // rb:score-refresh); and a card LEAVING the DOM aborts its in-flight request
-// (per-card AbortController) and emits exactly one rb:score-cancel so the
+// (per-card AbortController, after CANCEL_GRACE_MS -- a reopen for the same
+// handle within the grace supersedes the cancel) and emits exactly one
+// rb:score-cancel so the
 // background releases the dedupe entry without consuming quota (Review
 // Focus #2). The click listener is delegated on the document so it survives
 // applyState's replaceWith.
@@ -49,6 +51,17 @@ export const SELECTORS = {
 
 /** How long the avatar poll waits before giving up on a card. */
 export const AVATAR_TIMEOUT_MS = 2000;
+
+/**
+ * Grace before a removed card cancels its request. The new X app churns
+ * card nodes on hover (old node out, fresh node in, same handle): an
+ * instant cancel aborts the background run, the aborted run never
+ * caches, and every churn restarts the FxTwitter fetch. Live logs showed
+ * six identical score-requests per hover, each a fresh fetch. Within the
+ * grace a reopen for the same handle supersedes the pending cancel; a
+ * card that stays gone still cancels exactly once, just later.
+ */
+export const CANCEL_GRACE_MS = 600;
 
 /**
  * Response type this world listens for. Now owned by the page-world bridge
@@ -328,6 +341,11 @@ export function createHovercardObserver({
    * exactly once per card (the entry is deleted, so late responses and
    * further removal records can never cancel twice).
    */
+  // Pending cancel timers, so dispose() can stop a grace-period cancel
+  // that would otherwise fire after the observer is gone.
+  const cancelTimers = new Set();
+  let disposed = false;
+
   function releaseRemoved(node) {
     for (const [key, entry] of cards) {
       const covered = node === entry.card ||
@@ -337,9 +355,20 @@ export function createHovercardObserver({
       // close (X re-parents cards): still connected when this runs, so the
       // line survives and no cancel is sent.
       if (entry.card.isConnected) continue;
-      cards.delete(key);
-      entry.controller.abort();
-      bridge.sendCancel(entry.handle);
+      // Grace period (see CANCEL_GRACE_MS): cancel only if this entry is
+      // still the live one for the handle when the timer fires. A reopen
+      // replaces the map entry, which supersedes the pending cancel; the
+      // new card's request dedupes into the still-running background run.
+      const timer = setTimeout(() => {
+        cancelTimers.delete(timer);
+        if (disposed) return;
+        if (cards.get(key) !== entry) return;
+        if (entry.card.isConnected) return;
+        cards.delete(key);
+        entry.controller.abort();
+        bridge.sendCancel(entry.handle);
+      }, CANCEL_GRACE_MS);
+      cancelTimers.add(timer);
     }
   }
 
@@ -543,7 +572,13 @@ export function createHovercardObserver({
         // The live flow: a rendered line is a requested score. Refused
         // (token-less, malformed) sends keep the line on "analyzing…"; the
         // background dedupes repeat requests for the same handle.
-        bridge.sendScoreRequest(handle);
+        // Diagnosability: a refused send must say so -- a silent false here
+        // presents exactly as "Extension hangs, no request, no log".
+        if (bridge.sendScoreRequest(handle) === false) {
+          consoleLike.warn(
+            `ragebait: score request NOT sent for @${handle} (session token missing?)`,
+          );
+        }
       },
       () => {
         consoleLike.warn(
@@ -556,6 +591,9 @@ export function createHovercardObserver({
   return {
     cards,
     dispose: () => {
+      disposed = true;
+      for (const timer of cancelTimers) clearTimeout(timer);
+      cancelTimers.clear();
       inner?.disconnect();
       portalWatcher?.disconnect();
       rootWatcher?.disconnect();

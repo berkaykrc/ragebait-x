@@ -41,6 +41,14 @@ export function bootContent({ doc, win, browserApi }) {
   // the extension invisible on x.com. Failure mode: token null, config {}.
   const provisionPageWorld = (res) => {
     token = typeof res?.token === "string" ? res.token : null;
+    // Diagnosability: without a token the page world refuses every send,
+    // which looks like a hang with no request and no background log.
+    try {
+      console.info(
+        "ragebait:content: session token",
+        token ? "present" : "MISSING (rb:config gave none)",
+      );
+    } catch { /* ignore */ }
     const config = res?.config && typeof res.config === "object"
       ? res.config
       : {};

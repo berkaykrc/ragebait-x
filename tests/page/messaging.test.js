@@ -30,6 +30,7 @@ import { ALLOWED_MSG_TYPES } from "../../src/shared/security.js";
 import { SCORE_RESPONSE_TYPE } from "../../src/shared/messaging.js";
 import { applyState } from "../../src/page/render.js";
 import {
+  CANCEL_GRACE_MS,
   createHovercardObserver,
   SELECTORS,
 } from "../../src/page/hovercard.js";
@@ -446,9 +447,16 @@ test("messaging: closing the card aborts the request and emits exactly one rb:sc
   assert.equal(entry.controller.signal.aborted, false);
 
   // The card leaves the DOM inside a removed ancestor ("removedNodes
-  // covering the card").
+  // covering the card"). The cancel waits out the grace period: the new
+  // X app churns card nodes on hover, and an instant cancel+abort on
+  // every churn restarts the FxTwitter fetch for the same handle.
   wrapper.remove();
   await flush();
+
+  assert.deepEqual(spies.cancels, []);
+  assert.equal(entry.controller.signal.aborted, false);
+
+  await new Promise((r) => setTimeout(r, CANCEL_GRACE_MS + 50));
 
   assert.deepEqual(spies.cancels, ["jack"]);
   assert.equal(entry.controller.signal.aborted, true);
@@ -486,6 +494,44 @@ test("messaging: a card detached and re-attached in one turn is a move, not a cl
   assert.deepEqual(spies.cancels, []);
   assert.equal(observer.cards.has("jack"), true);
   assert.equal(doc.querySelectorAll(".ragebait-line").length, 1);
+
+  observer.dispose();
+});
+
+test("messaging: reopening the same handle within the grace suppresses the cancel", async () => {
+  // New-app churn: X replaces the card node on hover. The old node leaves
+  // and a new node for the same handle opens at once. The pending cancel
+  // for the old entry must not fire -- it would abort the in-flight
+  // background run that the new card's request dedupes into.
+  const doc = makeDoc(`<div id="layers"></div>`);
+  const spies = makeMessagingSpies();
+  const observer = createHovercardObserver({
+    document: doc,
+    consoleLike: { warn: () => {}, info: () => {} },
+    waitForCard: (card, done) =>
+      done(card.querySelector(SELECTORS.followingLink)),
+    messaging: spies.messaging,
+  });
+
+  const first = doc.createElement("div");
+  first.innerHTML = cardHtml("jack");
+  doc.querySelector("#layers").appendChild(first);
+  await flush();
+  const firstEntry = observer.cards.get("jack");
+  assert.ok(firstEntry);
+
+  // Node replaced (not re-attached): old card gone, new card same handle.
+  first.remove();
+  const second = doc.createElement("div");
+  second.innerHTML = cardHtml("jack");
+  doc.querySelector("#layers").appendChild(second);
+  await flush();
+  await new Promise((r) => setTimeout(r, CANCEL_GRACE_MS + 50));
+
+  assert.deepEqual(spies.cancels, []);
+  assert.equal(firstEntry.controller.signal.aborted, false);
+  assert.notEqual(observer.cards.get("jack"), firstEntry);
+  assert.equal(observer.cards.has("jack"), true);
 
   observer.dispose();
 });

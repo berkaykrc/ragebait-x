@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
 
 import {
+  CANCEL_GRACE_MS,
   createHovercardObserver,
   extractHandleFromAlt,
   extractScreenName,
@@ -15,9 +16,16 @@ import { SCORE_RESPONSE_TYPE } from "../../src/shared/messaging.js";
 const ORIGIN = "https://x.com";
 
 function makeDoc(bodyHtml) {
-  return new JSDOM(`<!doctype html><html><body>${bodyHtml}</body></html>`, {
-    url: ORIGIN,
-  }).window.document;
+  // Production shape: the content script injects #ragebait-config before
+  // page.js boots, so fixture docs carry a token unless a test removes it.
+  const tag = `<script id="ragebait-config" type="application/json">` +
+    `{"token":"test-token","config":{}}</script>`;
+  return new JSDOM(
+    `<!doctype html><html><body>${tag}${bodyHtml}</body></html>`,
+    {
+      url: ORIGIN,
+    },
+  ).window.document;
 }
 
 /** Flush jsdom's MutationObserver microtask queue. */
@@ -320,7 +328,10 @@ test("hovercard: an avatar-wait timeout warns and renders nothing", async () => 
 test("hovercard: the default avatar wait renders without any injection", async () => {
   // The production path: no waitForCard stub, real requestAnimationFrame.
   const doc = new JSDOM(
-    `<!doctype html><html><body><div id="layers"></div></body></html>`,
+    `<!doctype html><html><body>` +
+      `<script id="ragebait-config" type="application/json">` +
+      `{"token":"test-token","config":{}}</script>` +
+      `<div id="layers"></div></body></html>`,
     { url: ORIGIN, pretendToBeVisual: true },
   ).window.document;
   const layers = doc.querySelector("#layers");
@@ -407,6 +418,7 @@ test("hovercard: a response for an unknown handle is ignored", async () => {
 
 test("hovercard: bootPage works without the config tag (render needs no token)", async () => {
   const doc = makeDoc(`<div id="layers"></div>`);
+  doc.getElementById("ragebait-config").remove();
   const { warns, warn } = warnCollector();
 
   bootPage({
@@ -422,7 +434,10 @@ test("hovercard: bootPage works without the config tag (render needs no token)",
   await flush();
 
   assert.match(doc.querySelector(".ragebait-line").textContent, /analyzing/);
-  assert.equal(warns.length, 0);
+  // No token: the send is refused, and the refusal must be diagnosable --
+  // a silent refusal reads as "hangs, no request, no log" in the wild.
+  assert.equal(warns.length, 1);
+  assert.match(String(warns[0]), /score request NOT sent/);
 });
 
 // --- new X app: Base UI portal card -------------------------------------------
@@ -660,6 +675,9 @@ test("hovercard: removing the portal cancels its score request exactly once", as
 
   doc.querySelector("[data-base-ui-portal]").remove();
   await flush();
+  // Cancel waits out the grace period (card-node churn on hover).
+  assert.deepEqual(spies.cancels, []);
+  await new Promise((r) => setTimeout(r, CANCEL_GRACE_MS + 50));
 
   assert.deepEqual(spies.cancels, ["jack"]);
 

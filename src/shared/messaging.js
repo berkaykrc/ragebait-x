@@ -54,7 +54,23 @@ export function createBridge({ win, browserApi, getOrigin, getToken }) {
   function onWindowMessage(event) {
     const token = getToken();
     // The trust gate. Runs here, in the extension world, never in the page.
-    if (!isTrustedRagebaitMessage(event, getOrigin(), token)) return;
+    if (!isTrustedRagebaitMessage(event, getOrigin(), token)) {
+      // Diagnosability: a dropped request here is otherwise invisible --
+      // the page hangs on "analyzing…" and the background never logs.
+      const dropped = event?.data?.type;
+      if (
+        dropped === "rb:score-request" || dropped === "rb:score-refresh" ||
+        dropped === "rb:score-cancel"
+      ) {
+        try {
+          console.warn(
+            "ragebait:content: dropped page message at trust gate:",
+            dropped,
+          );
+        } catch { /* ignore */ }
+      }
+      return;
+    }
 
     const data = event.data;
 

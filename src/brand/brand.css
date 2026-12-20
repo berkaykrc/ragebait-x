@@ -59,10 +59,16 @@ body.rb-options {
   /* parts share one text baseline: the centered variant left the mono tag
    * floating against the rest of the line */
   align-items: baseline;
+  flex-wrap: wrap;
   gap: 0.25em;
   padding: 0.15em 0.35em;
   border-radius: 9999px;
   box-sizing: border-box;
+  /* max-width alone did not fit the new card: there the pill is a flex
+   * item, and min-width:auto floors a flex item at its min-content size,
+   * so the cap lost and the pill overflowed its div. min-width:0 lets it
+   * shrink to the container; wrapping parts keep the content inside. */
+  min-width: 0;
   max-width: 100%;
   /* band classes set --rb-band on the same element; loading/notice lines
    * have none, so fall back to a neutral grey pill instead of nothing */
@@ -78,8 +84,14 @@ body.rb-options {
   line-height: 1.2;
   color: var(--rb-text);
 }
+/* parts are flex items too: without this they floor at min-content and
+ * push the pill past its div when the container is narrow */
+.ragebait-line > * {
+  min-width: 0;
+}
 .ragebait-line-tag {
   white-space: nowrap;
+  flex-shrink: 0;
   font-family: ui-monospace, "Cascadia Mono", Menlo, monospace;
   font-variant-numeric: tabular-nums;
   color: var(--rb-muted);
@@ -99,6 +111,11 @@ body.rb-options {
 }
 .ragebait-line-meter {
   display: inline-flex;
+  /* Definite size: 3 segments at 0.75em + 2 gaps at 0.1em. Without it
+   * the meter box can collapse to ~0 in the live card while its
+   * segments keep their size and overflow past the pill border
+   * (user screenshot: segments floating outside the pill). */
+  inline-size: 2.45em;
   gap: 0.1em;
   align-items: center;
   flex-shrink: 0;
