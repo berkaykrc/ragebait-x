@@ -1,6 +1,6 @@
 # Privacy Policy — Ragebait Detector
 
-Last updated: 2026-11-03
+Last updated: 2026-12-20
 
 ## What the extension does
 
@@ -58,8 +58,28 @@ raw X account IDs, or model-generated content.
 - FxTwitter (`api.fxtwitter.com`) — public reply data.
 - Cloudflare (Workers + KV) — proxy execution, AI inference, and caching (AI
   mode only).
-- Clef 27B and Jev via the Worker-configured model provider — model processing
-  of the payload above (proxy mode only).
+- TypeSafe AI (Jev, `api.typesafe.ai`) — model processing of the payload above
+  (proxy mode only).
+- Clef 27B via the Cloudflare Workers AI binding — model processing of the
+  payload above (proxy mode only).
+
+## Processing regions
+
+The hosted Worker runs on Cloudflare's network. Cloudflare can execute a
+request at an edge location outside the user's country.
+
+TypeSafe AI processes Jev requests in the United States. From 16 January 2027,
+TypeSafe AI can also process Jev requests in the European Union and in Asia
+Pacific (excluding China). The Worker keeps the default endpoint
+(`api.typesafe.ai`), so a proxy-mode request can be served outside the United
+States after that date. No code change is needed.
+
+TypeSafe AI states that it does not train models on API inputs or outputs
+without prior consent, and this project does not give that consent.
+
+A self-hosted operator who needs US-only processing can set `TYPESAFE_API_URL`
+to `https://api.us.typesafe.ai/v1/systemone`. TypeSafe AI charges 1.1× the
+model rate for that endpoint.
 
 ## Your rights (GDPR)
 

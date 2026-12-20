@@ -320,6 +320,28 @@ Evidence record (fill per release; keep with the release notes):
 
 ## Operations
 
+### Supplier term deadlines
+
+Two upstream supplier notices change terms in early 2027. Both are operator
+tasks: no code change is needed.
+
+- **15 January 2027 — Cloudflare**: the updated Enterprise Subscription
+  Agreement, Self-Serve Subscription Agreement (the agreement for a self-serve
+  account), and Privacy Policy take effect. Cloudflare states that privacy
+  commitments and data handling do not change. Review the liability,
+  suspension, and termination clauses in the updated SSA at
+  https://www.cloudflare.com/terms-update/ (background:
+  https://blog.cloudflare.com/terms-and-privacy-policy-update).
+- **16 January 2027 — TypeSafe AI (Jev)**: the default endpoint
+  `api.typesafe.ai` can process requests in the EU and Asia Pacific (excluding
+  China) in addition to the US. The Worker keeps this default
+  (`DEFAULT_TYPESAFE_ENDPOINT`, `worker/src/analyze.js`); the policy statement
+  is in `docs/privacy-policy.md` ("Processing regions"). Set
+  `TYPESAFE_API_URL=https://api.us.typesafe.ai/v1/systemone` for US-only
+  processing; that endpoint costs 1.1× the model rate. The updated Master
+  Customer Agreement, Data Processing Addendum, and Credit Terms take effect on
+  17 February 2027.
+
 ### Alerting (docs only)
 
 No code in this repository emits these metrics; the table below records what
